@@ -19,6 +19,10 @@ serde_json.workspace = true
 pilot-safety.workspace = true
 pilot-script.workspace = true
 
+[features]
+# Private background pointer input (see crates/input/src/skylight.rs).
+skylight = ["pilot-input/skylight"]
+
 [[bin]]
 name = "pilot"
 path = "src/main.rs"

@@ -135,9 +135,7 @@ impl State {
                 // Only apps the script may use.
                 let apps: Vec<_> = pilot_ax::running_apps()
                     .into_iter()
-                    .filter(|a| {
-                        self.policy.app_decision(&a.name, a.bundle_id.as_deref()) == Decision::Allow
-                    })
+                    .filter(|a| self.policy.app_decision(&a.name, a.policy_id()) == Decision::Allow)
                     .collect();
                 Ok(json!(apps).to_string())
             }
@@ -177,10 +175,7 @@ impl State {
     /// before anything is read from it.
     fn resolve(&mut self, spec: &str) -> Result<RunningApp, String> {
         let app = resolve_any(spec)?;
-        match self
-            .policy
-            .app_decision(&app.name, app.bundle_id.as_deref())
-        {
+        match self.policy.app_decision(&app.name, app.policy_id()) {
             Decision::Block(reason) => Err(self.abort(format!("blocked: {reason}"))),
             _ => Ok(app),
         }
@@ -300,7 +295,7 @@ impl State {
         let pa = ProposedAction {
             kind,
             app_name: app.name.clone(),
-            bundle_id: app.bundle_id.clone(),
+            bundle_id: app.policy_id().map(str::to_owned),
             pid: app.pid,
             target_role: Some(node.role.clone()),
             target_label: node.label.clone().or_else(|| node.identifier.clone()),
@@ -398,7 +393,7 @@ impl State {
         let pa = ProposedAction {
             kind: ActionKind::Type,
             app_name: app.name.clone(),
-            bundle_id: app.bundle_id.clone(),
+            bundle_id: app.policy_id().map(str::to_owned),
             pid: app.pid,
             target_role: role,
             target_label: label,

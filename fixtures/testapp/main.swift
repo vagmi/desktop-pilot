@@ -5,7 +5,8 @@
 // and reports each click in global display points (top-left origin), plus whether the
 // event carried pilot's synthetic tag.
 //
-// Arguments: --at X,Y   put the window's top-left at this global point (top-left origin).
+// Arguments: --at X,Y                 put the window's top-left at this global point (top-left origin).
+//            --accepts-first-mouse   the canvas takes the first click on an inactive window.
 
 import AppKit
 
@@ -28,14 +29,21 @@ final class Canvas: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor(calibratedRed: 0.93, green: 0.95, blue: 1.0, alpha: 1).setFill()
         bounds.fill()
-        NSColor.systemBlue.setFill()
-        // A target square at the center, for vision-path tests.
+        // A magenta target square at the center, for vision-path tests. Magenta, because
+        // system controls (checkboxes, focus rings) use the accent blue.
+        NSColor(srgbRed: 1, green: 0, blue: 1, alpha: 1).setFill()
         NSRect(x: bounds.midX - 10, y: bounds.midY - 10, width: 20, height: 20).fill()
     }
 
     override func mouseDown(with event: NSEvent) {
         let screen = window?.convertPoint(toScreen: event.locationInWindow) ?? .zero
         onClick?(toGlobal(screen), tagString(event), event.clickCount)
+    }
+
+    // `--accepts-first-mouse` makes the first click on an inactive window reach the canvas,
+    // as many canvas apps do. Without it AppKit swallows that click to activate the window.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        CommandLine.arguments.contains("--accepts-first-mouse")
     }
 
     // No AX children on purpose: this stands in for a canvas app.

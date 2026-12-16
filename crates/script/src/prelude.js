@@ -58,7 +58,7 @@
   class App {
     constructor(info) {
       Object.assign(this, info);
-      this.spec = info.bundle_id ?? String(info.pid);
+      this.spec = String(info.pid);
     }
 
     /** All matching elements in the app's focused window. */

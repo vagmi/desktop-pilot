@@ -5,14 +5,18 @@
 //! - [`Backend::Pid`]: `CGEventPostToPid`. Background input that leaves the cursor alone.
 //!   Many native apps accept it; Chromium drops these clicks.
 //!
-//! AX actions (the preferred backend) live in `pilot-ax`. SkyLight comes later, behind a
-//! cargo feature.
+//! - [`Backend::Private`]: background clicks using private SkyLight calls (the `skylight`
+//!   cargo feature, off by default). See [`Recipe`].
+//!
+//! AX actions (the preferred backend) live in `pilot-ax`.
 //!
 //! Every event is tagged with [`pilot_core::SYNTHETIC_EVENT_TAG`] in its user-data field.
 //!
 //! Threading: CGEvent creation and posting are thread-safe and don't need the main thread.
 //! Every CGEvent call needs the Accessibility permission, or events are silently dropped.
 
+#[cfg(feature = "skylight")]
+pub mod skylight;
 pub mod windows;
 
 use std::thread::sleep;
@@ -29,8 +33,29 @@ use pilot_core::{Button, SYNTHETIC_EVENT_TAG, ScreenPoint};
 pub enum Backend {
     /// Foreground: moves the real cursor.
     Global,
-    /// Background: post to one process without moving the cursor.
+    /// Background: post to one process without moving the cursor (public API).
     Pid(i32),
+    /// Background, with private calls: needs the `skylight` feature.
+    Private(i32, Recipe),
+}
+
+/// How a background pointer event is built and posted. Each step adds one private call,
+/// so tests show which one AppKit (or Chromium) needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recipe {
+    /// `CGEventPostToPid` plus `CGEventSetWindowLocation` (window-local point).
+    WindowLocation,
+    /// `SLEventPostToPid` plus the window-local point.
+    SkyLight,
+}
+
+impl Backend {
+    fn pid(self) -> Option<i32> {
+        match self {
+            Backend::Global => None,
+            Backend::Pid(p) | Backend::Private(p, _) => Some(p),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -43,6 +68,10 @@ pub enum InputError {
     BadCount,
     #[error("process {0} has no on-screen window at that point")]
     NoWindow(i32),
+    #[error("private input needs the `skylight` cargo feature")]
+    PrivateDisabled,
+    #[error("{0}")]
+    Private(String),
 }
 
 /// Delay between the down and up of a click, and between clicks. Some apps ignore events
@@ -74,7 +103,40 @@ fn post(ev: &CGEvent, backend: Backend) {
     tag(ev);
     match backend {
         Backend::Global => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(ev)),
-        Backend::Pid(pid) => CGEvent::post_to_pid(pid, Some(ev)),
+        Backend::Pid(pid) | Backend::Private(pid, Recipe::WindowLocation) => {
+            CGEvent::post_to_pid(pid, Some(ev))
+        }
+        Backend::Private(_pid, Recipe::SkyLight) => {
+            #[cfg(feature = "skylight")]
+            if skylight::post_to_pid(_pid, ev).is_err() {
+                // Checked up front in `click`; fall back rather than drop the event.
+                CGEvent::post_to_pid(_pid, Some(ev));
+            }
+        }
+    }
+}
+
+/// Fail early, before any event is posted, if a private recipe can't run here.
+fn check_private(backend: Backend) -> Result<(), InputError> {
+    let Backend::Private(_, _recipe) = backend else {
+        return Ok(());
+    };
+    #[cfg(not(feature = "skylight"))]
+    return Err(InputError::PrivateDisabled);
+    #[cfg(feature = "skylight")]
+    {
+        let a = skylight::availability();
+        if !a.set_window_location {
+            return Err(InputError::Private(
+                "CGEventSetWindowLocation is not available".into(),
+            ));
+        }
+        if _recipe == Recipe::SkyLight && !a.post_to_pid {
+            return Err(InputError::Private(
+                "SLEventPostToPid is not available".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -129,29 +191,33 @@ pub fn click(
     if !(1..=3).contains(&count) {
         return Err(InputError::BadCount);
     }
+    check_private(backend)?;
     let src = source()?;
     let (down_ty, up_ty, cg_button) = button_events(button);
 
     // A background event carries no window, so AppKit can't route it. Stamp the fields
     // the window server would set for a real click. Field numbers and the primer move
     // follow cua-driver (MIT, github.com/trycua/cua, libs/cua-driver/.../input/mouse.rs).
-    let window_id = match backend {
-        Backend::Pid(pid) => Some(
-            windows::window_of_pid_at(pid, at)
-                .ok_or(InputError::NoWindow(pid))?
-                .id,
-        ),
-        Backend::Global => None,
+    let window = match backend.pid() {
+        Some(pid) => Some(windows::window_of_pid_at(pid, at).ok_or(InputError::NoWindow(pid))?),
+        None => None,
     };
     let stamp = |ev: &CGEvent, click_state: i64| {
-        let Backend::Pid(pid) = backend else { return };
-        let id = i64::from(window_id.unwrap_or(0));
-        let set = |f: u32, v: i64| CGEvent::set_integer_value_field(Some(ev), CGEventField(f), v);
+        let (Some(pid), Some(w)) = (backend.pid(), &window) else {
+            return;
+        };
+        let id = i64::from(w.id);
+        let set = |f: u32, v: i64| set_field(ev, backend, f, v);
         set(FIELD_CLICK_STATE, click_state);
         set(FIELD_TARGET_PID, i64::from(pid));
         set(FIELD_WINDOW_NUMBER, id);
         set(FIELD_WINDOW_UNDER_POINTER, id);
         set(FIELD_WINDOW_UNDER_POINTER_CAN_HANDLE, id);
+        if let Backend::Private(..) = backend {
+            // The point inside the window, from its top-left corner, in points.
+            #[cfg(feature = "skylight")]
+            let _ = skylight::set_window_location(ev, at.x - w.bounds.x, at.y - w.bounds.y);
+        }
     };
 
     // Move first. For Global it moves the real cursor; for Pid it primes the window's
@@ -177,6 +243,77 @@ pub fn click(
         sleep(STEP);
     }
     Ok(())
+}
+
+/// Drag with the left button from `from` to `to` (global points), in `steps` moves.
+///
+/// Background backends stamp each event with the window found at `from`, so the whole
+/// gesture goes to that window even if the pointer path leaves it.
+pub fn drag(
+    from: ScreenPoint,
+    to: ScreenPoint,
+    steps: u32,
+    backend: Backend,
+) -> Result<(), InputError> {
+    check_private(backend)?;
+    let src = source()?;
+    let window = match backend.pid() {
+        Some(pid) => Some(windows::window_of_pid_at(pid, from).ok_or(InputError::NoWindow(pid))?),
+        None => None,
+    };
+    let stamp = |ev: &CGEvent, at: ScreenPoint, click_state: i64| {
+        let (Some(pid), Some(w)) = (backend.pid(), &window) else {
+            return;
+        };
+        let id = i64::from(w.id);
+        let set = |f: u32, v: i64| set_field(ev, backend, f, v);
+        set(FIELD_CLICK_STATE, click_state);
+        set(FIELD_TARGET_PID, i64::from(pid));
+        set(FIELD_WINDOW_NUMBER, id);
+        set(FIELD_WINDOW_UNDER_POINTER, id);
+        set(FIELD_WINDOW_UNDER_POINTER_CAN_HANDLE, id);
+        if let Backend::Private(..) = backend {
+            #[cfg(feature = "skylight")]
+            let _ = skylight::set_window_location(ev, at.x - w.bounds.x, at.y - w.bounds.y);
+        }
+        let _ = at;
+    };
+    let send = |ty: CGEventType, at: ScreenPoint, click_state: i64| -> Result<(), InputError> {
+        let ev = mouse(&src, ty, at, CGMouseButton::Left)?;
+        if click_state > 0 {
+            CGEvent::set_integer_value_field(
+                Some(&ev),
+                CGEventField::MouseEventClickState,
+                click_state,
+            );
+        }
+        stamp(&ev, at, click_state);
+        post(&ev, backend);
+        Ok(())
+    };
+
+    send(CGEventType::MouseMoved, from, 0)?;
+    sleep(STEP);
+    send(CGEventType::LeftMouseDown, from, 1)?;
+    sleep(HOLD);
+    let steps = steps.max(1);
+    for i in 1..=steps {
+        let t = f64::from(i) / f64::from(steps);
+        let p = ScreenPoint::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+        send(CGEventType::LeftMouseDragged, p, 1)?;
+        sleep(STEP);
+    }
+    send(CGEventType::LeftMouseUp, to, 1)?;
+    sleep(STEP);
+    Ok(())
+}
+
+fn set_field(ev: &CGEvent, _backend: Backend, field: u32, value: i64) {
+    #[cfg(feature = "skylight")]
+    if let Backend::Private(..) = _backend {
+        return skylight::set_int_field(ev, field, value);
+    }
+    CGEvent::set_integer_value_field(Some(ev), CGEventField(field), value);
 }
 
 /// Type text as Unicode keyboard events, independent of the keyboard layout.

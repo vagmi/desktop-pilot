@@ -63,6 +63,13 @@ struct QueryArgs {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum RecipeArg {
+    Pid,
+    Winloc,
+    Skylight,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum ButtonArg {
     Left,
     Right,
@@ -71,6 +78,8 @@ enum ButtonArg {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Show which private SkyLight calls resolved (needs the `skylight` build feature).
+    Skylight,
     /// Show Accessibility and Screen Recording permission status.
     Perms {
         /// Ask macOS to show the permission prompts.
@@ -146,6 +155,17 @@ enum Cmd {
         #[arg(long)]
         press: bool,
     },
+    /// Read or set an attribute on the application element itself, e.g.
+    /// AXManualAccessibility (Electron) or AXEnhancedUserInterface (Chromium).
+    AppAttr {
+        #[command(flatten)]
+        app: AppArg,
+        #[arg(long)]
+        attr: String,
+        /// Set to true or false; omit to read.
+        #[arg(long)]
+        to: Option<bool>,
+    },
     /// Click at a point, or at the center of a found element.
     Click {
         #[command(flatten)]
@@ -162,6 +182,26 @@ enum Cmd {
         /// Post to the app's process with CGEventPostToPid instead of moving the cursor.
         #[arg(long)]
         background: bool,
+        /// Background recipe: pid (public), winloc (+ private window location), skylight
+        /// (+ SLEventPostToPid). The private ones need the `skylight` build feature.
+        #[arg(long, value_enum, default_value = "pid", requires = "background")]
+        recipe: RecipeArg,
+    },
+    /// Drag with the left button between two global points.
+    Drag {
+        #[command(flatten)]
+        app: AppArg,
+        #[arg(long, value_parser = parse_point)]
+        from: ScreenPoint,
+        #[arg(long, value_parser = parse_point)]
+        to: ScreenPoint,
+        #[arg(long, default_value_t = 12)]
+        steps: u32,
+        /// Post to the app's process instead of moving the cursor.
+        #[arg(long)]
+        background: bool,
+        #[arg(long, value_enum, default_value = "pid", requires = "background")]
+        recipe: RecipeArg,
     },
     /// Type text into the focused element.
     Type {
@@ -176,8 +216,8 @@ enum Cmd {
     Run {
         /// Script file; "-" reads stdin.
         script: PathBuf,
-        /// Approved app (bundle ID). Repeat for several. Without any, every app that
-        /// isn't blocked is allowed (development only).
+        /// Approved app: bundle ID, or executable path for an app with no bundle. Repeat
+        /// for several. Without any, every app that isn't blocked is allowed (development).
         #[arg(long = "allow-app")]
         allow_apps: Vec<String>,
         #[arg(long, default_value_t = 50)]
@@ -197,11 +237,35 @@ enum Cmd {
         /// Display ID (see `displays`). Defaults to the primary display.
         #[arg(long)]
         display: Option<u32>,
+        /// Capture one window by ID (see `windows`), even if covered.
+        #[arg(long, conflicts_with_all = ["display", "app"])]
+        window: Option<u32>,
+        /// Capture this app's frontmost window, even if covered.
+        #[arg(long, short, conflicts_with = "display")]
+        app: Option<String>,
         /// Downscale so the long edge is at most this many pixels.
         #[arg(long)]
         max_edge: Option<u32>,
         #[arg(long)]
         cursor: bool,
+    },
+    /// List on-screen windows, frontmost first (no titles: those need Screen Recording).
+    Windows {
+        /// Only this app's windows.
+        #[arg(long, short)]
+        app: Option<String>,
+    },
+    /// Capture an app's window and find a colour in it; prints its centre in global
+    /// points. Tests the capture -> image pixels -> points chain end to end.
+    Locate {
+        #[arg(long, short)]
+        app: String,
+        /// Colour "r,g,b".
+        #[arg(long)]
+        rgb: String,
+        /// Max per-channel difference.
+        #[arg(long, default_value_t = 30)]
+        tol: u8,
     },
 }
 
@@ -217,7 +281,12 @@ fn main() -> Result<()> {
     let json = cli.json;
     let needs_ax = !matches!(
         cli.cmd,
-        Cmd::Perms { .. } | Cmd::Apps | Cmd::Displays | Cmd::Shot { .. }
+        Cmd::Perms { .. }
+            | Cmd::Apps
+            | Cmd::Displays
+            | Cmd::Shot { .. }
+            | Cmd::Windows { .. }
+            | Cmd::Locate { .. }
     );
     if needs_ax {
         require_ax()?;
@@ -226,6 +295,13 @@ fn main() -> Result<()> {
 
     match cli.cmd {
         Cmd::Perms { request } => perms(request, json),
+        Cmd::Skylight => {
+            #[cfg(feature = "skylight")]
+            println!("{:?}", pilot_input::skylight::availability());
+            #[cfg(not(feature = "skylight"))]
+            println!("built without the `skylight` feature: cargo build --features skylight");
+            Ok(())
+        }
         Cmd::Apps => {
             let apps = pilot_ax::running_apps();
             if json {
@@ -374,6 +450,22 @@ fn main() -> Result<()> {
             println!("{name} on {}  ({:.1} ms)", fmt_node(node), ms(t.elapsed()));
             Ok(())
         }
+        Cmd::AppAttr { app, attr, to } => {
+            let app = resolve(&app)?;
+            guard(&app)?;
+            let el = pilot_ax::Element::application(app.pid);
+            if let Some(v) = to {
+                el.set_bool(&attr, v)
+                    .map_err(|e| anyhow!("setting {attr} failed: {e}"))?;
+            }
+            println!(
+                "{} {attr} = {:?} (settable: {})",
+                app.name,
+                el.attr(&attr).ok().flatten(),
+                el.is_settable(&attr)
+            );
+            Ok(())
+        }
         Cmd::HitTest { app, at, press } => {
             let app = resolve(&app)?;
             let t = Instant::now();
@@ -412,6 +504,7 @@ fn main() -> Result<()> {
             button,
             count,
             background,
+            recipe,
         } => {
             let target_app = match (
                 &app.app,
@@ -442,7 +535,13 @@ fn main() -> Result<()> {
                 }
             };
             let backend = match (&target_app, background) {
-                (Some(a), true) => Backend::Pid(a.pid),
+                (Some(a), true) => match recipe {
+                    RecipeArg::Pid => Backend::Pid(a.pid),
+                    RecipeArg::Winloc => {
+                        Backend::Private(a.pid, pilot_input::Recipe::WindowLocation)
+                    }
+                    RecipeArg::Skylight => Backend::Private(a.pid, pilot_input::Recipe::SkyLight),
+                },
                 (None, true) => bail!("--background needs --app"),
                 _ => Backend::Global,
             };
@@ -462,6 +561,41 @@ fn main() -> Result<()> {
                 backend,
                 ms(t.elapsed()),
                 moved(before, after)
+            );
+            Ok(())
+        }
+        Cmd::Drag {
+            app,
+            from,
+            to,
+            steps,
+            background,
+            recipe,
+        } => {
+            let a = resolve(&app)?;
+            guard(&a)?;
+            let backend = match (background, recipe) {
+                (false, _) => Backend::Global,
+                (true, RecipeArg::Pid) => Backend::Pid(a.pid),
+                (true, RecipeArg::Winloc) => {
+                    Backend::Private(a.pid, pilot_input::Recipe::WindowLocation)
+                }
+                (true, RecipeArg::Skylight) => {
+                    Backend::Private(a.pid, pilot_input::Recipe::SkyLight)
+                }
+            };
+            let before = pilot_input::cursor_position();
+            let t = Instant::now();
+            pilot_input::drag(from, to, steps, backend)?;
+            println!(
+                "dragged ({:.0}, {:.0}) -> ({:.0}, {:.0}) via {:?} in {:.0} ms; cursor moved: {}",
+                from.x,
+                from.y,
+                to.x,
+                to.y,
+                backend,
+                ms(t.elapsed()),
+                moved(before, pilot_input::cursor_position())
             );
             Ok(())
         }
@@ -557,14 +691,22 @@ fn main() -> Result<()> {
         Cmd::Shot {
             out,
             display,
+            window,
+            app,
             max_edge,
             cursor,
         } => {
             if !pilot_capture::has_permission() {
                 bail!("Screen Recording permission is not granted. Run `pilot perms` for steps.");
             }
+            let window_id = match (window, &app) {
+                (Some(id), _) => Some(id),
+                (None, Some(spec)) => Some(app_window(spec)?.id),
+                (None, None) => None,
+            };
             let f = pilot_capture::screenshot(&pilot_capture::ShotOptions {
                 display_id: display,
+                window_id,
                 max_long_edge: max_edge,
                 exclude_window_ids: vec![],
                 show_cursor: cursor,
@@ -573,15 +715,93 @@ fn main() -> Result<()> {
             if json {
                 return print_json(&f.info);
             }
+            let r = f.info.region;
             println!(
-                "wrote {} ({}x{} px of display {} at scale {:.2}) in {:.1} ms",
+                "wrote {} ({}x{} px of {} at ({}, {}) {}x{} pt, scale {:.2}) in {:.1} ms",
                 out.display(),
                 f.info.image_width,
                 f.info.image_height,
-                f.info.display.id,
+                match window_id {
+                    Some(id) => format!("window {id}"),
+                    None => format!("display {}", f.info.display.id),
+                },
+                r.x,
+                r.y,
+                r.width,
+                r.height,
                 f.info.display.scale(),
                 f.info.elapsed_ms
             );
+            Ok(())
+        }
+        Cmd::Windows { app } => {
+            let names: std::collections::HashMap<i32, String> = pilot_ax::running_apps()
+                .into_iter()
+                .map(|a| (a.pid, a.name))
+                .collect();
+            let pid = match &app {
+                Some(spec) => Some(
+                    resolve(&AppArg {
+                        app: Some(spec.clone()),
+                    })?
+                    .pid,
+                ),
+                None => None,
+            };
+            let ws: Vec<_> = pilot_input::windows::on_screen_windows()
+                .into_iter()
+                .filter(|w| pid.is_none_or(|p| w.pid == p))
+                .collect();
+            if json {
+                let v: Vec<_> = ws
+                    .iter()
+                    .map(|w| serde_json::json!({ "id": w.id, "pid": w.pid, "app": names.get(&w.pid), "layer": w.layer, "bounds": w.bounds }))
+                    .collect();
+                return print_json(&v);
+            }
+            for w in ws {
+                let b = w.bounds;
+                println!(
+                    "{:>7}  layer {:>3}  ({:.0}, {:.0}) {:.0}x{:.0}  {} ({})",
+                    w.id,
+                    w.layer,
+                    b.x,
+                    b.y,
+                    b.width,
+                    b.height,
+                    names.get(&w.pid).map_or("?", String::as_str),
+                    w.pid
+                );
+            }
+            Ok(())
+        }
+        Cmd::Locate { app, rgb, tol } => {
+            let parts: Vec<u8> = rgb
+                .split(',')
+                .map(|p| p.trim().parse())
+                .collect::<Result<_, _>>()?;
+            let [r, g, b] = parts[..] else {
+                bail!("--rgb needs r,g,b")
+            };
+            let w = app_window(&app)?;
+            let f = pilot_capture::screenshot(&pilot_capture::ShotOptions {
+                window_id: Some(w.id),
+                ..Default::default()
+            })?;
+            let found = f.locate_color([r, g, b], tol);
+            if json {
+                return print_json(&serde_json::json!({
+                    "window": w.id, "frame": f.info,
+                    "center": found.map(|(p, _)| p), "pixels": found.map(|(_, n)| n),
+                }));
+            }
+            match found {
+                Some((p, n)) => println!(
+                    "found {n} px near ({:.1}, {:.1}) in window {} ({}x{} px, {:.1} ms)",
+                    p.x, p.y, w.id, f.info.image_width, f.info.image_height, f.info.elapsed_ms
+                ),
+                None => println!("colour not found in window {}", w.id),
+            }
             Ok(())
         }
     }
@@ -662,6 +882,19 @@ fn guard(app: &RunningApp) -> Result<()> {
         bail!("{} ({b}) is blocked: the agent never acts in it", app.name);
     }
     Ok(())
+}
+
+/// The frontmost normal window of an app. Refuses blocked apps: a capture of them would
+/// go to the model like any other read.
+fn app_window(spec: &str) -> Result<pilot_input::windows::WindowInfo> {
+    let app = resolve(&AppArg {
+        app: Some(spec.to_owned()),
+    })?;
+    guard(&app)?;
+    pilot_input::windows::on_screen_windows()
+        .into_iter()
+        .find(|w| w.pid == app.pid && w.layer == 0)
+        .with_context(|| format!("{} has no on-screen window", app.name))
 }
 
 fn snap_opts(s: &SnapArgs) -> SnapshotOptions {

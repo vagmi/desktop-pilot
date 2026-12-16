@@ -5,7 +5,8 @@
 set -u
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
-cargo build -q || exit 1
+# Built with the private SkyLight path so its recipes can be tested too.
+cargo build -q --features pilot-cli/skylight || exit 1
 "$root/scripts/build-testapp.sh" --run 200,120 >/dev/null || exit 1
 sleep 2
 
@@ -25,8 +26,14 @@ ok "$(val countLabel)" "Count: 1" "AXPress button"
 ok "$(val countLabel)" "Count: 2" "global click on button"
 
 "$B" click -a $A --role AXButton --background Increment >/dev/null; sleep 0.3
-ok "$(val countLabel)" "Count: 3" "background click on button (CGEventPostToPid) [known failure on macOS 26.5]"
-# Keep later counts independent of the result above.
+ok "$(val countLabel)" "Count: 2" "background click, public API only, is ignored by AppKit (expected)"
+
+"$B" click -a $A --role AXButton --background --recipe winloc Increment >/dev/null; sleep 0.3
+ok "$(val countLabel)" "Count: 3" "background click on button, private window location (winloc)"
+
+"$B" click -a $A --role AXButton --background --recipe skylight Increment >/dev/null; sleep 0.3
+ok "$(val countLabel)" "Count: 4" "background click on button, SLEventPostToPid (skylight)"
+# Later tests read the count relative to here.
 
 "$B" click -a $A nameField >/dev/null; sleep 0.2
 "$B" type -a $A "Ada Lovelace" >/dev/null; sleep 0.2
@@ -43,6 +50,13 @@ ok "$(val canvasLabel)" "Canvas: 460.0,539.0 tagged clicks=1" "global click on c
 "$B" click --at 460,539 -a $A --count 2 >/dev/null; sleep 0.3
 ok "$(val canvasLabel)" "Canvas: 460.0,539.0 tagged clicks=2" "double click on canvas"
 
+# Background canvas: the first click on an inactive window only activates it (the canvas
+# doesn't accept first mouse), so a background double click reports its second click.
+open -a Finder; sleep 0.6
+"$B" click --at 470,530 -a $A --count 2 --background --recipe winloc >/dev/null; sleep 0.3
+ok "$(val canvasLabel)" "Canvas: 470.0,530.0 tagged clicks=2" "background double click on canvas lands on the exact point (winloc)"
+open -a "$root/target/testapp/PilotTestApp.app"; sleep 0.5
+
 "$B" click -a $A "Row 9" >/dev/null 2>&1
 ok "$?" "1" "refuses to click a row scrolled out of view"
 
@@ -50,6 +64,16 @@ ok "$("$B" --json tree -a $A | grep -c '"secure": true')" "1" "secure field mark
 
 "$B" press -a com.1password.1password nothing >/dev/null 2>&1
 ok "$?" "1" "refuses a blocked app (1Password)"
+
+# ---- Window capture: find the canvas square in a capture of the window alone, convert
+# to global points, and compare with the canvas position implied by the AX labels.
+expected="$("$B" --json tree -a $A | python3 -c "
+import sys,json
+s=json.load(sys.stdin); n={x.get('identifier'):x for x in s['nodes']}; w=s['window_frame']
+sel=n['selectionLabel']['bounds']; cl=n['canvasLabel']['bounds']
+print('%.1f,%.1f'%(w['x']+w['width']/2,(sel['y']+sel['height']+10+cl['y']-10)/2))")"
+got="$("$B" --json locate -a $A --rgb 255,0,255 --tol 40 | python3 -c "import sys,json; c=json.load(sys.stdin)['center']; print('%.1f,%.1f'%(c['x'],c['y']) if c else None)")"
+ok "$got" "$expected" "window capture: canvas square found at its global point"
 
 # ---- Background, AX only: another app stays in front and the cursor must not move.
 front() { "$B" --json apps | python3 -c "import sys,json; print(next((a['bundle_id'] for a in json.load(sys.stdin) if a['active']), None))"; }

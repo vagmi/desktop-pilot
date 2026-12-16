@@ -12,3 +12,8 @@ pilot-core.workspace = true
 objc2-core-foundation.workspace = true
 objc2-core-graphics.workspace = true
 thiserror.workspace = true
+libc = { workspace = true, optional = true }
+
+[features]
+# Private SkyLight calls for background pointer input. Off by default.
+skylight = ["dep:libc"]

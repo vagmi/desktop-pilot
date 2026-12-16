@@ -86,6 +86,7 @@ impl ActionKind {
 pub struct ProposedAction {
     pub kind: ActionKind,
     pub app_name: String,
+    /// Bundle ID, or the executable path for an app with no bundle.
     pub bundle_id: Option<String>,
     pub pid: i32,
     pub target_role: Option<String>,
@@ -107,8 +108,9 @@ pub enum Decision {
 /// The user's policy.
 #[derive(Debug, Clone, Default)]
 pub struct Policy {
-    /// Apps the user approved, by bundle ID. `None` allows any app that isn't blocked
-    /// (development only; the app always sets a list).
+    /// Apps the user approved, by bundle ID, or by executable path for apps with no bundle.
+    /// `None` allows any app that isn't blocked (development only; the app always sets a
+    /// list).
     pub allowed_bundles: Option<Vec<String>>,
     /// Extra blocked bundle IDs on top of [`BLOCKED_BUNDLES`].
     pub extra_blocked: Vec<String>,
@@ -239,6 +241,16 @@ mod tests {
         let mut no_bundle = action(ActionKind::Press, "x", "Ok");
         no_bundle.bundle_id = None;
         assert!(matches!(p.evaluate(&no_bundle), Decision::Block(_)));
+        // An unbundled app is approved by its executable path.
+        let p = Policy::allow_only(["/Users/me/bin/mdedit"]);
+        assert_eq!(
+            p.evaluate(&action(
+                ActionKind::Press,
+                "/Users/me/bin/mdedit",
+                "Rectangle"
+            )),
+            Decision::Allow
+        );
     }
 
     #[test]
