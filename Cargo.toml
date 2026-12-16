@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.88"
+publish = false
+
+[workspace.dependencies]
+pilot-core = { path = "crates/core" }
+pilot-capture = { path = "crates/capture" }
+pilot-ax = { path = "crates/ax" }
+pilot-input = { path = "crates/input" }
+pilot-script = { path = "crates/script" }
+pilot-safety = { path = "crates/safety" }
+
+# Apple frameworks (objc2 family). Licenses: MIT / Zlib OR Apache-2.0 OR MIT.
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSEnumerator"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSWorkspace", "NSRunningApplication"] }
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-application-services = "0.3.2"
+
+# Capture. MIT OR Apache-2.0. macos_14_0 enables SCScreenshotManager (our minimum macOS is 14).
+screencapturekit = { version = "12.0.2", features = ["macos_14_0"] }
+png = "0.18"
+
+# Scripting. MIT. QuickJS is an interpreter (no JIT), so it needs no hardened-runtime
+# exceptions. Default features only: no module loader, so scripts cannot import anything.
+rquickjs = "0.15"
+
+# General
+thiserror = "2.0.21"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+
+[profile.release]
+debug = "line-tables-only"

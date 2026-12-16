@@ -1,0 +1,18 @@
+[package]
+name = "pilot-ax"
+description = "Accessibility tree snapshot, search and actions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+pilot-core.workspace = true
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-app-kit.workspace = true
+objc2-core-foundation.workspace = true
+objc2-application-services.workspace = true
+serde.workspace = true
+thiserror.workspace = true

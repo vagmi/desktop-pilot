@@ -1,0 +1,12 @@
+[package]
+name = "pilot-core"
+description = "Shared types, coordinate conversion and errors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true

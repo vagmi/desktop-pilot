@@ -1,0 +1,24 @@
+[package]
+name = "pilot-cli"
+description = "Headless runner for development and tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+pilot-core.workspace = true
+pilot-ax.workspace = true
+pilot-input.workspace = true
+pilot-capture.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+pilot-safety.workspace = true
+pilot-script.workspace = true
+
+[[bin]]
+name = "pilot"
+path = "src/main.rs"
