@@ -78,8 +78,8 @@ enum ButtonArg {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Show which private SkyLight calls resolved (needs the `skylight` build feature).
-    Skylight,
+    /// Show which private input calls resolved (needs the `private-input` build feature).
+    PrivateInput,
     /// Show Accessibility and Screen Recording permission status.
     Perms {
         /// Ask macOS to show the permission prompts.
@@ -150,7 +150,7 @@ enum Cmd {
     HitTest {
         #[command(flatten)]
         app: AppArg,
-        #[arg(long, value_parser = parse_point)]
+        #[arg(long, value_parser = parse_point, allow_hyphen_values = true)]
         at: ScreenPoint,
         #[arg(long)]
         press: bool,
@@ -173,7 +173,7 @@ enum Cmd {
         #[command(flatten)]
         query: QueryArgs,
         /// Global point "x,y" in display points (top-left origin).
-        #[arg(long, value_parser = parse_point)]
+        #[arg(long, value_parser = parse_point, allow_hyphen_values = true)]
         at: Option<ScreenPoint>,
         #[arg(long, value_enum, default_value = "left")]
         button: ButtonArg,
@@ -183,17 +183,31 @@ enum Cmd {
         #[arg(long)]
         background: bool,
         /// Background recipe: pid (public), winloc (+ private window location), skylight
-        /// (+ SLEventPostToPid). The private ones need the `skylight` build feature.
+        /// (+ SLEventPostToPid). The private ones need the `private-input` build feature.
         #[arg(long, value_enum, default_value = "pid", requires = "background")]
         recipe: RecipeArg,
+    },
+    /// Move, resize or raise an app's focused window through AX (no private API).
+    Window {
+        #[command(flatten)]
+        app: AppArg,
+        /// New top-left corner "x,y" in global points.
+        #[arg(long = "move", value_parser = parse_point, allow_hyphen_values = true)]
+        move_to: Option<ScreenPoint>,
+        /// New size "w,h" in points.
+        #[arg(long, value_parser = parse_point, allow_hyphen_values = true)]
+        size: Option<ScreenPoint>,
+        /// Raise the window above the app's other windows (AXRaise).
+        #[arg(long)]
+        raise: bool,
     },
     /// Drag with the left button between two global points.
     Drag {
         #[command(flatten)]
         app: AppArg,
-        #[arg(long, value_parser = parse_point)]
+        #[arg(long, value_parser = parse_point, allow_hyphen_values = true)]
         from: ScreenPoint,
-        #[arg(long, value_parser = parse_point)]
+        #[arg(long, value_parser = parse_point, allow_hyphen_values = true)]
         to: ScreenPoint,
         #[arg(long, default_value_t = 12)]
         steps: u32,
@@ -295,11 +309,13 @@ fn main() -> Result<()> {
 
     match cli.cmd {
         Cmd::Perms { request } => perms(request, json),
-        Cmd::Skylight => {
-            #[cfg(feature = "skylight")]
+        Cmd::PrivateInput => {
+            #[cfg(feature = "private-input")]
             println!("{:?}", pilot_input::skylight::availability());
-            #[cfg(not(feature = "skylight"))]
-            println!("built without the `skylight` feature: cargo build --features skylight");
+            #[cfg(not(feature = "private-input"))]
+            println!(
+                "built without the `private-input` feature: cargo build --features pilot-cli/private-input"
+            );
             Ok(())
         }
         Cmd::Apps => {
@@ -561,6 +577,46 @@ fn main() -> Result<()> {
                 backend,
                 ms(t.elapsed()),
                 moved(before, after)
+            );
+            Ok(())
+        }
+        Cmd::Window {
+            app,
+            move_to,
+            size,
+            raise,
+        } => {
+            let a = resolve(&app)?;
+            guard(&a)?;
+            let app_el = pilot_ax::Element::application(a.pid);
+            let win =
+                pilot_ax::snapshot::target_window(&app_el).context("the app has no window")?;
+            let t = Instant::now();
+            if let Some(p) = move_to {
+                if !win.is_settable("AXPosition") {
+                    bail!("this window can't be moved");
+                }
+                win.set_point("AXPosition", p)
+                    .map_err(|e| anyhow!("move failed: {e}"))?;
+            }
+            if let Some(sz) = size {
+                if !win.is_settable("AXSize") {
+                    bail!("this window can't be resized");
+                }
+                win.set_size("AXSize", sz.x, sz.y)
+                    .map_err(|e| anyhow!("resize failed: {e}"))?;
+            }
+            if raise {
+                win.perform("AXRaise")
+                    .map_err(|e| anyhow!("raise failed: {e}"))?;
+            }
+            let f = win.frame();
+            println!(
+                "{} window {:?} now {} ({:.1} ms)",
+                a.name,
+                win.string("AXTitle").unwrap_or_default(),
+                fmt_rect(f),
+                ms(t.elapsed())
             );
             Ok(())
         }

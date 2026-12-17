@@ -15,5 +15,6 @@ thiserror.workspace = true
 libc = { workspace = true, optional = true }
 
 [features]
-# Private SkyLight calls for background pointer input. Off by default.
-skylight = ["dep:libc"]
+# Private calls (SkyLight, CGEventSetWindowLocation) for background pointer input.
+# Off by default.
+private-input = ["dep:libc"]

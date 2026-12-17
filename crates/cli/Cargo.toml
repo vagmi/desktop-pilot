@@ -21,7 +21,7 @@ pilot-script.workspace = true
 
 [features]
 # Private background pointer input (see crates/input/src/skylight.rs).
-skylight = ["pilot-input/skylight"]
+private-input = ["pilot-input/private-input"]
 
 [[bin]]
 name = "pilot"

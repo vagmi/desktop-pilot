@@ -6,7 +6,7 @@ set -u
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 # Built with the private SkyLight path so its recipes can be tested too.
-cargo build -q --features pilot-cli/skylight || exit 1
+cargo build -q --features pilot-cli/private-input || exit 1
 "$root/scripts/build-testapp.sh" --run 200,120 >/dev/null || exit 1
 sleep 2
 

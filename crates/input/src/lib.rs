@@ -5,7 +5,7 @@
 //! - [`Backend::Pid`]: `CGEventPostToPid`. Background input that leaves the cursor alone.
 //!   Many native apps accept it; Chromium drops these clicks.
 //!
-//! - [`Backend::Private`]: background clicks using private SkyLight calls (the `skylight`
+//! - [`Backend::Private`]: background clicks using private SkyLight calls (the `private-input`
 //!   cargo feature, off by default). See [`Recipe`].
 //!
 //! AX actions (the preferred backend) live in `pilot-ax`.
@@ -15,7 +15,7 @@
 //! Threading: CGEvent creation and posting are thread-safe and don't need the main thread.
 //! Every CGEvent call needs the Accessibility permission, or events are silently dropped.
 
-#[cfg(feature = "skylight")]
+#[cfg(feature = "private-input")]
 pub mod skylight;
 pub mod windows;
 
@@ -35,7 +35,7 @@ pub enum Backend {
     Global,
     /// Background: post to one process without moving the cursor (public API).
     Pid(i32),
-    /// Background, with private calls: needs the `skylight` feature.
+    /// Background, with private calls: needs the `private-input` feature.
     Private(i32, Recipe),
 }
 
@@ -68,7 +68,7 @@ pub enum InputError {
     BadCount,
     #[error("process {0} has no on-screen window at that point")]
     NoWindow(i32),
-    #[error("private input needs the `skylight` cargo feature")]
+    #[error("private input needs the `private-input` cargo feature")]
     PrivateDisabled,
     #[error("{0}")]
     Private(String),
@@ -107,7 +107,7 @@ fn post(ev: &CGEvent, backend: Backend) {
             CGEvent::post_to_pid(pid, Some(ev))
         }
         Backend::Private(_pid, Recipe::SkyLight) => {
-            #[cfg(feature = "skylight")]
+            #[cfg(feature = "private-input")]
             if skylight::post_to_pid(_pid, ev).is_err() {
                 // Checked up front in `click`; fall back rather than drop the event.
                 CGEvent::post_to_pid(_pid, Some(ev));
@@ -121,9 +121,9 @@ fn check_private(backend: Backend) -> Result<(), InputError> {
     let Backend::Private(_, _recipe) = backend else {
         return Ok(());
     };
-    #[cfg(not(feature = "skylight"))]
+    #[cfg(not(feature = "private-input"))]
     return Err(InputError::PrivateDisabled);
-    #[cfg(feature = "skylight")]
+    #[cfg(feature = "private-input")]
     {
         let a = skylight::availability();
         if !a.set_window_location {
@@ -215,7 +215,7 @@ pub fn click(
         set(FIELD_WINDOW_UNDER_POINTER_CAN_HANDLE, id);
         if let Backend::Private(..) = backend {
             // The point inside the window, from its top-left corner, in points.
-            #[cfg(feature = "skylight")]
+            #[cfg(feature = "private-input")]
             let _ = skylight::set_window_location(ev, at.x - w.bounds.x, at.y - w.bounds.y);
         }
     };
@@ -273,7 +273,7 @@ pub fn drag(
         set(FIELD_WINDOW_UNDER_POINTER, id);
         set(FIELD_WINDOW_UNDER_POINTER_CAN_HANDLE, id);
         if let Backend::Private(..) = backend {
-            #[cfg(feature = "skylight")]
+            #[cfg(feature = "private-input")]
             let _ = skylight::set_window_location(ev, at.x - w.bounds.x, at.y - w.bounds.y);
         }
         let _ = at;
@@ -309,7 +309,7 @@ pub fn drag(
 }
 
 fn set_field(ev: &CGEvent, _backend: Backend, field: u32, value: i64) {
-    #[cfg(feature = "skylight")]
+    #[cfg(feature = "private-input")]
     if let Backend::Private(..) = _backend {
         return skylight::set_int_field(ev, field, value);
     }

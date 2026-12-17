@@ -11,7 +11,7 @@ Rust 1.88+, Xcode command line tools (ScreenCaptureKit bindings compile Swift), 
 ```sh
 cargo build
 cargo test
-cargo build --features pilot-cli/skylight   # private background pointer input
+cargo build --features pilot-cli/private-input   # private background pointer input
 ```
 
 ## CLI (`target/debug/pilot`)
@@ -24,8 +24,8 @@ cargo build --features pilot-cli/skylight   # private background pointer input
 | `find -a <app> <text> [--role AXButton]` | Search the tree |
 | `probe -a <app>` | AX coverage and snapshot timing, for the M0 results table |
 | `press -a <app> <text>` | `AXPress`: no cursor move, no focus change |
-| `click (--at x,y \| -a <app> <text>) [--background [--recipe pid\|winloc\|skylight]]` | CGEvent click. `--background` posts to the app's process; `winloc` and `skylight` add private calls and need `--features pilot-cli/skylight` |
-| `skylight` | Which private SkyLight calls resolved |
+| `click (--at x,y \| -a <app> <text>) [--background [--recipe pid\|winloc\|skylight]]` | CGEvent click. `--background` posts to the app's process; `winloc` and `skylight` add private calls and need `--features pilot-cli/private-input` |
+| `private-input` | Which private input calls resolved |
 | `type [-a <app>] <text> [--background]` | Unicode keyboard events |
 | `drag -a <app> --from x,y --to x,y [--background [--recipe ...]]` | Left-button drag |
 | `set -a <app> <text> [--attr AXValue] --to <v> [--number]` | Set an AX attribute (text, `AXFocused`, `AXSelected`, scroll bar value) |

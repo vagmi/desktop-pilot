@@ -186,6 +186,30 @@ impl Element {
         AxError::check(err)
     }
 
+    /// Set a CGPoint attribute, e.g. a window's `AXPosition` (global points, top-left).
+    pub fn set_point(&self, name: &str, p: ScreenPoint) -> Result<(), AxError> {
+        let mut v = CGPoint::new(p.x, p.y);
+        // SAFETY: `v` is a valid CGPoint; AXValueCreate copies it. +1 result, owned below.
+        let value =
+            unsafe { AXValue::new(AXValueType::CGPoint, NonNull::from(&mut v).cast::<c_void>()) }
+                .ok_or(AxError::IllegalArgument)?;
+        let name = cfstr(name);
+        // SAFETY: both are valid CF objects; the callee retains what it keeps.
+        AxError::check(unsafe { self.0.set_attribute_value(&name, &value) })
+    }
+
+    /// Set a CGSize attribute, e.g. a window's `AXSize` (points).
+    pub fn set_size(&self, name: &str, width: f64, height: f64) -> Result<(), AxError> {
+        let mut v = CGSize::new(width, height);
+        // SAFETY: as in `set_point`, for a CGSize.
+        let value =
+            unsafe { AXValue::new(AXValueType::CGSize, NonNull::from(&mut v).cast::<c_void>()) }
+                .ok_or(AxError::IllegalArgument)?;
+        let name = cfstr(name);
+        // SAFETY: both are valid CF objects.
+        AxError::check(unsafe { self.0.set_attribute_value(&name, &value) })
+    }
+
     /// Set the text selection of a text element (`AXSelectedTextRange`), in UTF-16 units.
     /// A zero length places the insertion point.
     pub fn set_text_range(&self, location: usize, length: usize) -> Result<(), AxError> {

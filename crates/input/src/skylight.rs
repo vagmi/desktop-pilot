@@ -1,6 +1,6 @@
 //! Private SkyLight / CoreGraphics calls for background pointer input.
 //!
-//! **Private API.** Compiled only with the `skylight` cargo feature, and each symbol is
+//! **Private API.** Compiled only with the `private-input` cargo feature, and each symbol is
 //! looked up at runtime with `dlsym`. If a macOS update removes one, the call reports
 //! [`SkyLightError::Missing`] and the caller falls back to another backend. Nothing here
 //! is linked at build time.
